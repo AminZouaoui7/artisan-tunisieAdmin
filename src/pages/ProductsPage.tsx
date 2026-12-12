@@ -29,7 +29,18 @@ import {
   buildApiUrl,
   buildBackendUrl,
   getAdminToken,
+  AdminApiError,
 } from "../services/adminApi";
+import {
+  getAdminProductById,
+  getAdminProducts,
+  updateAdminTunisiaPrice,
+} from "../services/adminProductService";
+import {
+  formatAdminMoney,
+  hasTunisiaPriceContract,
+  parseTunisiaPriceInput,
+} from "../utils/adminCommerce";
 import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
 import "../styles/ProductsPage.css";
 
@@ -83,6 +94,7 @@ type FetchProductsOptions = {
   statusValue?: string;
   activeValue?: string;
   featuredValue?: string;
+  prixTFilterValue?: string;
 };
 
 type ProductImage = {
@@ -119,6 +131,7 @@ type AdminProduct = {
   careInstructions?: string;
   shortStory?: string;
   price: number;
+  prixT?: number | null;
   stock: number;
   isActive: boolean;
   isFeatured: boolean;
@@ -136,6 +149,7 @@ type ProductsResponse = {
   pageSize: number;
   totalItems: number;
   totalPages: number;
+  missingPrixTCount?: number;
   items: AdminProduct[];
 };
 
@@ -161,6 +175,7 @@ type ProductForm = {
   careInstructions: string;
   shortStory: string;
   price: string;
+  prixT: string;
   stock: string;
   status: FormStatus;
   isActive: boolean;
@@ -193,6 +208,7 @@ const emptyForm: ProductForm = {
   careInstructions: "",
   shortStory: "",
   price: "0",
+  prixT: "",
   stock: "1",
   status: "Available",
   isActive: true,
@@ -286,10 +302,14 @@ export default function AdminProductsPage() {
   const [status, setStatus] = useState("");
   const [active, setActive] = useState("");
   const [featured, setFeatured] = useState("");
+  const [prixTFilter, setPrixTFilter] = useState("all");
 
   const [page, setPage] = useState(1);
   const [totalPages, setTotalPages] = useState(1);
   const [totalItems, setTotalItems] = useState(0);
+  const [missingPrixTCount, setMissingPrixTCount] = useState<number | null>(null);
+  const [supportsTunisiaPrice, setSupportsTunisiaPrice] = useState(false);
+  const [supportsTunisiaPriceFilter, setSupportsTunisiaPriceFilter] = useState(false);
 
   const [isModalOpen, setIsModalOpen] = useState(false);
   const [editingProduct, setEditingProduct] = useState<AdminProduct | null>(null);
@@ -302,8 +322,16 @@ export default function AdminProductsPage() {
   const [confirmModal, setConfirmModal] = useState<ConfirmModalState | null>(null);
   const [confirmLoading, setConfirmLoading] = useState(false);
   const [uploadingImages, setUploadingImages] = useState(false);
+  const [editingLoadingId, setEditingLoadingId] = useState<number | null>(null);
+  const [quickPriceLoadingId, setQuickPriceLoadingId] = useState<number | null>(null);
+  const [quickPriceProduct, setQuickPriceProduct] = useState<AdminProduct | null>(null);
+  const [quickPriceInput, setQuickPriceInput] = useState("");
+  const [quickPriceSaving, setQuickPriceSaving] = useState(false);
+  const [quickPriceEndpointUnavailable, setQuickPriceEndpointUnavailable] = useState(false);
 
-  useBodyScrollLock(Boolean(viewProduct || isModalOpen || confirmModal || errorModal));
+  useBodyScrollLock(Boolean(
+    viewProduct || isModalOpen || quickPriceProduct || confirmModal || errorModal
+  ));
 
   const toastTimersRef = useRef<Record<number, ReturnType<typeof setTimeout>>>({});
   const didInitDebouncedSearchRef = useRef(false);
@@ -393,44 +421,44 @@ export default function AdminProductsPage() {
     const statusToUse = options?.statusValue ?? status;
     const activeToUse = options?.activeValue ?? active;
     const featuredToUse = options?.featuredValue ?? featured;
+    const prixTFilterToUse = options?.prixTFilterValue ?? prixTFilter;
 
     try {
       setLoading(true);
       setError("");
 
-      const params = new URLSearchParams({
-        page: String(pageToUse),
-        pageSize: "12",
-        sortBy: "createdAt",
-        sortDirection: "desc",
-      });
+      const data = (await getAdminProducts({
+        page: pageToUse,
+        pageSize: 12,
+        search: searchToUse,
+        status: statusToUse,
+        active: activeToUse,
+        featured: featuredToUse,
+        prixTMissing:
+          supportsTunisiaPriceFilter && prixTFilterToUse !== "all"
+            ? prixTFilterToUse === "missing"
+            : undefined,
+      })) as ProductsResponse;
 
-      if (searchToUse.trim()) params.append("search", searchToUse.trim());
-      if (statusToUse) params.append("status", statusToUse);
-      if (activeToUse) params.append("active", activeToUse);
-      if (featuredToUse) params.append("featured", featuredToUse);
-
-      const response = await fetch(buildApiUrl(`/admin/products?${params}`), {
-        headers: authHeaders(),
-      });
-
-      if (response.status === 401 || response.status === 403) {
-        throw new Error("Accès refusé. Connecte-toi avec un compte admin.");
-      }
-
-      if (!response.ok) throw new Error("Impossible de charger les produits.");
-
-      const data: ProductsResponse = await response.json();
+      const priceContractAvailable =
+        typeof data.missingPrixTCount === "number" ||
+        data.items.some((product) => hasTunisiaPriceContract(product));
+      const filterContractAvailable = typeof data.missingPrixTCount === "number";
 
       setProducts(data.items);
       setTotalPages(data.totalPages || 1);
       setTotalItems(data.totalItems);
+      setSupportsTunisiaPrice(priceContractAvailable);
+      setSupportsTunisiaPriceFilter(filterContractAvailable);
+      setMissingPrixTCount(
+        typeof data.missingPrixTCount === "number" ? data.missingPrixTCount : null
+      );
     } catch (err) {
       setError(err instanceof Error ? err.message : "Erreur de chargement.");
     } finally {
       setLoading(false);
     }
-  }, [active, authHeaders, debouncedSearch, featured, page, status]);
+  }, [active, debouncedSearch, featured, page, prixTFilter, status, supportsTunisiaPriceFilter]);
 
   useEffect(() => {
     const timer = setTimeout(() => {
@@ -453,6 +481,7 @@ export default function AdminProductsPage() {
       statusValue: status,
       activeValue: active,
       featuredValue: featured,
+      prixTFilterValue: prixTFilter,
     });
   }, [debouncedSearch]);
 
@@ -463,6 +492,7 @@ export default function AdminProductsPage() {
       statusValue: status,
       activeValue: active,
       featuredValue: featured,
+      prixTFilterValue: prixTFilter,
     });
   }, [page]);
 
@@ -481,7 +511,7 @@ export default function AdminProductsPage() {
     setIsModalOpen(true);
   };
 
-  const openEditModal = (product: AdminProduct) => {
+  const initializeEditModal = (product: AdminProduct) => {
     setEditingProduct(product);
     setSelectedFiles([]);
 
@@ -507,6 +537,10 @@ export default function AdminProductsPage() {
       careInstructions: product.careInstructions || "",
       shortStory: product.shortStory || "",
       price: String(product.price || 0),
+      prixT:
+        hasTunisiaPriceContract(product) && product.prixT !== null
+          ? String(product.prixT)
+          : "",
       stock: String(product.stock || 0),
       status: product.status || "Available",
       isActive: product.isActive,
@@ -520,8 +554,34 @@ export default function AdminProductsPage() {
     setIsModalOpen(true);
   };
 
-  const closeModal = () => {
-    if (saving) return;
+  const openEditModal = async (product: AdminProduct) => {
+    try {
+      setEditingLoadingId(product.id);
+      const detail = (await getAdminProductById(product.id)) as AdminProduct;
+
+      if (!Array.isArray(detail.images)) {
+        throw new Error(
+          "Le détail complet du produit ne contient pas ses images. Modification annulée."
+        );
+      }
+
+      if (hasTunisiaPriceContract(detail)) setSupportsTunisiaPrice(true);
+      initializeEditModal(detail);
+    } catch (err) {
+      openErrorModal({
+        status: err instanceof AdminApiError ? err.status : undefined,
+        message:
+          err instanceof Error
+            ? err.message
+            : "Impossible de charger le détail complet du produit.",
+      });
+    } finally {
+      setEditingLoadingId(null);
+    }
+  };
+
+  const closeModal = (force = false) => {
+    if (saving && !force) return;
     setIsModalOpen(false);
     setEditingProduct(null);
     setSelectedFiles([]);
@@ -531,7 +591,7 @@ export default function AdminProductsPage() {
     setSelectedFiles(Array.from(e.target.files || []));
   };
 
-const buildPayload = () => ({
+  const buildPayload = (prixT: number | null, includePrixT: boolean) => ({
   name: form.name.trim(),
   slug: form.slug.trim(),
 
@@ -561,6 +621,7 @@ const buildPayload = () => ({
   shortStory: form.shortStory || "",
 
   price: Number(form.price || 0),
+  ...(includePrixT ? { prixT } : {}),
   stock: Number(form.stock || 0),
 
   isActive: form.isActive,
@@ -570,13 +631,13 @@ const buildPayload = () => ({
   mainImageUrl: editingProduct?.mainImageUrl || "",
 
   images:
-    editingProduct?.images?.map((img) => ({
+    editingProduct?.images.map((img) => ({
       imageUrl: img.imageUrl,
       sortOrder: img.sortOrder,
       isMain: img.isMain,
     })) || [],
   variantGroupKey: form.variantGroupKey || "",
-});
+  });
 
   const uploadImages = async (productId: number) => {
     if (selectedFiles.length === 0) return;
@@ -587,7 +648,10 @@ const buildPayload = () => ({
       for (let index = 0; index < selectedFiles.length; index += 1) {
         const data = new FormData();
         data.append("file", selectedFiles[index]);
-        data.append("isMain", String(index === 0));
+        const existingMainImage = Boolean(
+          editingProduct?.mainImageUrl || editingProduct?.images.some((image) => image.isMain)
+        );
+        data.append("isMain", String(index === 0 && !existingMainImage));
 
         const response = await fetch(
           buildApiUrl(`/admin/products/${productId}/images/upload`),
@@ -629,8 +693,20 @@ const buildPayload = () => ({
       return;
     }
 
-    const payload = buildPayload();
+    const includePrixT = editingProduct
+      ? hasTunisiaPriceContract(editingProduct)
+      : supportsTunisiaPrice;
+    const parsedPrixT = parseTunisiaPriceInput(form.prixT);
+
+    if (includePrixT && parsedPrixT.kind === "invalid") {
+      showWarningToast(parsedPrixT.message);
+      return;
+    }
+
+    const prixT = parsedPrixT.kind === "valid" ? parsedPrixT.value : null;
+    const payload = buildPayload(prixT, includePrixT);
     const mappedStatus = toApiStatus(form.status);
+    let productPersisted = false;
 
     try {
       setSaving(true);
@@ -661,11 +737,25 @@ const buildPayload = () => ({
           });
         }
 
-        await fetch(buildApiUrl(`/admin/products/${editingProduct.id}/status`), {
+        productPersisted = true;
+
+        const statusResponse = await fetch(buildApiUrl(`/admin/products/${editingProduct.id}/status`), {
           method: "PATCH",
           headers: authHeaders(true),
           body: JSON.stringify({ status: mappedStatus }),
         });
+
+        if (!statusResponse.ok) {
+          const apiError = await parseErrorResponse(
+            statusResponse,
+            "Produit enregistré, mais le statut n'a pas été mis à jour."
+          );
+          throw new ApiRequestError(apiError.message, {
+            status: apiError.status,
+            responseBody: apiError.body,
+            payload: { status: mappedStatus },
+          });
+        }
 
         await uploadImages(editingProduct.id);
         showSuccessToast("Produit modifié avec succès.");
@@ -691,19 +781,32 @@ const buildPayload = () => ({
         }
 
         const created = await response.json();
+        productPersisted = true;
 
-        await fetch(buildApiUrl(`/admin/products/${created.id}/status`), {
+        const statusResponse = await fetch(buildApiUrl(`/admin/products/${created.id}/status`), {
           method: "PATCH",
           headers: authHeaders(true),
           body: JSON.stringify({ status: mappedStatus }),
         });
+
+        if (!statusResponse.ok) {
+          const apiError = await parseErrorResponse(
+            statusResponse,
+            "Produit créé, mais le statut n'a pas été mis à jour."
+          );
+          throw new ApiRequestError(apiError.message, {
+            status: apiError.status,
+            responseBody: apiError.body,
+            payload: { status: mappedStatus },
+          });
+        }
 
         await uploadImages(created.id);
         showSuccessToast("Produit créé avec succès.");
       }
 
       await fetchProducts();
-      closeModal();
+      closeModal(true);
     } catch (err) {
       if (err instanceof ApiRequestError) {
         console.error("PRODUCT SAVE CATCH", {
@@ -714,9 +817,12 @@ const buildPayload = () => ({
       } else {
         console.error("PRODUCT SAVE CATCH", { error: err, payload });
       }
+      const baseMessage = err instanceof Error ? err.message : "Erreur pendant la sauvegarde.";
       openErrorModal({
         status: err instanceof ApiRequestError ? err.status : undefined,
-        message: err instanceof Error ? err.message : "Erreur pendant la sauvegarde.",
+        message: productPersisted
+          ? `Sauvegarde partielle : ${baseMessage} Vérifie le produit avant de réessayer.`
+          : baseMessage,
         details:
           err instanceof ApiRequestError && err.responseBody
             ? JSON.stringify(err.responseBody, null, 2)
@@ -795,14 +901,8 @@ const buildPayload = () => ({
         });
       }
 
-      const fresh = await fetch(
-        buildApiUrl(`/admin/products/${editingProduct.id}`),
-        { headers: authHeaders() }
-      );
-
-      const data = await fresh.json();
-      setEditingProduct(data);
-      openEditModal(data);
+      const data = (await getAdminProductById(editingProduct.id)) as AdminProduct;
+      initializeEditModal(data);
       await fetchProducts();
       showSuccessToast("Image supprimée avec succès.");
     } catch (err) {
@@ -847,14 +947,8 @@ const buildPayload = () => ({
         });
       }
 
-      const fresh = await fetch(
-        buildApiUrl(`/admin/products/${editingProduct.id}`),
-        { headers: authHeaders() }
-      );
-
-      const data = await fresh.json();
-      setEditingProduct(data);
-      openEditModal(data);
+      const data = (await getAdminProductById(editingProduct.id)) as AdminProduct;
+      initializeEditModal(data);
       await fetchProducts();
       showSuccessToast("Image principale mise à jour.");
     } catch (err) {
@@ -883,6 +977,7 @@ const buildPayload = () => ({
       statusValue: status,
       activeValue: active,
       featuredValue: featured,
+      prixTFilterValue: prixTFilter,
     });
   };
 
@@ -892,6 +987,7 @@ const buildPayload = () => ({
     setStatus("");
     setActive("");
     setFeatured("");
+    setPrixTFilter("all");
     setPage(1);
     fetchProducts({
       pageValue: 1,
@@ -899,7 +995,105 @@ const buildPayload = () => ({
       statusValue: "",
       activeValue: "",
       featuredValue: "",
+      prixTFilterValue: "all",
     });
+  };
+
+  const performQuickPriceSave = async (value: number | null) => {
+    if (!quickPriceProduct) return;
+
+    try {
+      setQuickPriceSaving(true);
+      const saved = await updateAdminTunisiaPrice(quickPriceProduct.id, value);
+      if (
+        saved.id !== quickPriceProduct.id ||
+        !Object.prototype.hasOwnProperty.call(saved, "prixT") ||
+        saved.prixT !== value
+      ) {
+        throw new Error("Le backend n’a pas confirmé le prix tunisien demandé.");
+      }
+      const refreshed = (await getAdminProductById(quickPriceProduct.id)) as AdminProduct;
+      if (!hasTunisiaPriceContract(refreshed) || refreshed.prixT !== value) {
+        throw new Error("Le produit rechargé ne confirme pas le prix tunisien demandé.");
+      }
+      await fetchProducts({
+        pageValue: page,
+        searchValue: debouncedSearch,
+        statusValue: status,
+        activeValue: active,
+        featuredValue: featured,
+        prixTFilterValue: prixTFilter,
+      });
+      setQuickPriceProduct(null);
+      showSuccessToast(
+        value === null
+          ? "Prix tunisien supprimé avec succès."
+          : "Prix tunisien mis à jour avec succès."
+      );
+    } catch (err) {
+      if (err instanceof AdminApiError && (err.status === 404 || err.status === 405)) {
+        setQuickPriceEndpointUnavailable(true);
+      }
+      openErrorModal({
+        status: err instanceof AdminApiError ? err.status : undefined,
+        message:
+          err instanceof Error
+            ? err.message
+            : "Impossible de mettre à jour le prix tunisien.",
+      });
+    } finally {
+      setQuickPriceSaving(false);
+    }
+  };
+
+  const openQuickPriceModal = async (product: AdminProduct) => {
+    if (!supportsTunisiaPrice || quickPriceEndpointUnavailable) return;
+
+    try {
+      setQuickPriceLoadingId(product.id);
+      const detail = (await getAdminProductById(product.id)) as AdminProduct;
+      if (!hasTunisiaPriceContract(detail)) {
+        setSupportsTunisiaPrice(false);
+        throw new Error("Le backend actif ne confirme pas encore le contrat prixT.");
+      }
+      setQuickPriceProduct(detail);
+      setQuickPriceInput(detail.prixT === null ? "" : String(detail.prixT));
+    } catch (err) {
+      openErrorModal({
+        status: err instanceof AdminApiError ? err.status : undefined,
+        message:
+          err instanceof Error ? err.message : "Impossible de charger le produit.",
+      });
+    } finally {
+      setQuickPriceLoadingId(null);
+    }
+  };
+
+  const submitQuickPrice = (event: FormEvent) => {
+    event.preventDefault();
+    if (!quickPriceProduct) return;
+
+    const parsed = parseTunisiaPriceInput(quickPriceInput);
+    if (parsed.kind === "invalid") {
+      showWarningToast(parsed.message);
+      return;
+    }
+
+    const value = parsed.kind === "valid" ? parsed.value : null;
+    if (value === null && quickPriceProduct.prixT !== null) {
+      setConfirmModal({
+        title: "Supprimer le prix tunisien ?",
+        description:
+          "Le produit redeviendra sans prix tunisien. Le prix international restera inchangé.",
+        confirmLabel: "Supprimer le prix",
+        loadingLabel: "Suppression...",
+        tone: "danger",
+        onConfirm: () => performQuickPriceSave(null),
+      });
+      return;
+    }
+
+    void performQuickPriceSave(value);
   };
 
   const openHideConfirm = (product: AdminProduct) => {
@@ -974,6 +1168,12 @@ const buildPayload = () => ({
           <span>Page actuelle</span>
           <strong>{page}/{totalPages}</strong>
         </div>
+        {missingPrixTCount !== null && (
+          <div>
+            <span>Prix Tunisie à renseigner</span>
+            <strong>{missingPrixTCount}</strong>
+          </div>
+        )}
       </div>
 
       <div className="products-filter-card">
@@ -1005,6 +1205,7 @@ const buildPayload = () => ({
                   statusValue: status,
                   activeValue: active,
                   featuredValue: featured,
+                  prixTFilterValue: prixTFilter,
                 });
               }}
             >
@@ -1032,6 +1233,21 @@ const buildPayload = () => ({
           <option value="">Vedette / normal</option>
           <option value="true">Mis en avant</option>
           <option value="false">Non mis en avant</option>
+        </select>
+
+        <select
+          value={prixTFilter}
+          onChange={(e) => setPrixTFilter(e.target.value)}
+          disabled={!supportsTunisiaPriceFilter}
+          title={
+            supportsTunisiaPriceFilter
+              ? "Filtrer côté serveur avant pagination"
+              : "Disponible lorsque le backend fournit missingPrixTCount"
+          }
+        >
+          <option value="all">Tous les prix tunisiens</option>
+          <option value="present">Prix tunisien renseigné</option>
+          <option value="missing">Prix tunisien non renseigné</option>
         </select>
 
         <button type="button" onClick={applyFilters}>Filtrer</button>
@@ -1089,14 +1305,59 @@ const buildPayload = () => ({
                 <h3>{product.name}</h3>
                 <small>{product.slug}</small>
 
+                <div className="product-price-summary">
+                  <span>
+                    Prix international
+                    <strong>{formatAdminMoney(product.price, "EUR")}</strong>
+                  </span>
+                  <span>
+                    Prix Tunisie
+                    <strong>
+                      {hasTunisiaPriceContract(product) && product.prixT !== null
+                        ? formatAdminMoney(product.prixT, "TND")
+                        : "Non renseigné"}
+                    </strong>
+                  </span>
+                </div>
+
                 <div className="product-admin-actions">
                   <button type="button" onClick={() => setViewProduct(product)}>
                     <Eye size={16} />
                     Voir détail
                   </button>
 
-                  <button type="button" onClick={() => openEditModal(product)}>
-                    <Pencil size={16} />
+                  <button
+                    type="button"
+                    onClick={() => void openQuickPriceModal(product)}
+                    disabled={
+                      !supportsTunisiaPrice ||
+                      quickPriceEndpointUnavailable ||
+                      quickPriceLoadingId === product.id
+                    }
+                    title={
+                      quickPriceEndpointUnavailable || !supportsTunisiaPrice
+                        ? "Action disponible après confirmation du contrat backend"
+                        : "Modifier le prix tunisien"
+                    }
+                  >
+                    {quickPriceLoadingId === product.id ? (
+                      <Loader2 className="spin" size={16} />
+                    ) : (
+                      <Pencil size={16} />
+                    )}
+                    Prix Tunisie
+                  </button>
+
+                  <button
+                    type="button"
+                    onClick={() => void openEditModal(product)}
+                    disabled={editingLoadingId === product.id}
+                  >
+                    {editingLoadingId === product.id ? (
+                      <Loader2 className="spin" size={16} />
+                    ) : (
+                      <Pencil size={16} />
+                    )}
                     Modifier
                   </button>
 
@@ -1173,8 +1434,14 @@ const buildPayload = () => ({
                     </div>
 
                     <div className="detail-price-box">
-                      <span>Prix</span>
-                      <strong>{viewProduct.price} €</strong>
+                      <span>Prix international</span>
+                      <strong>{formatAdminMoney(viewProduct.price, "EUR")}</strong>
+                      <span>Prix Tunisie</span>
+                      <strong className="detail-price-secondary">
+                        {hasTunisiaPriceContract(viewProduct) && viewProduct.prixT !== null
+                          ? formatAdminMoney(viewProduct.prixT, "TND")
+                          : "Non renseigné"}
+                      </strong>
                       {viewProduct.isPriceOnRequestOnlyInTunisia && (
                         <em>Sur demande pour la Tunisie</em>
                       )}
@@ -1229,7 +1496,7 @@ const buildPayload = () => ({
                   <div className="detail-actions">
                     <button type="button" onClick={() => {
                       setViewProduct(null);
-                      openEditModal(viewProduct);
+                      void openEditModal(viewProduct);
                     }}>
                       <Pencil size={17} />
                       Modifier ce produit
@@ -1264,7 +1531,7 @@ const buildPayload = () => ({
                 <h2>{editingProduct ? "Modifier la fiche produit" : "Ajouter un tapis"}</h2>
               </div>
 
-              <button type="button" onClick={closeModal}>
+              <button type="button" onClick={() => closeModal()}>
                 <X size={20} />
               </button>
             </div>
@@ -1291,7 +1558,18 @@ const buildPayload = () => ({
                 <label>Largeur cm<input type="number" value={form.widthCm} onChange={(e) => updateForm("widthCm", e.target.value)} /></label>
                 <label>Poids kg<input type="number" value={form.weightKg} onChange={(e) => updateForm("weightKg", e.target.value)} /></label>
                 <label>Âge années<input type="number" value={form.ageYears} onChange={(e) => updateForm("ageYears", e.target.value)} /></label>
-                <label>Prix €<input type="number" value={form.price} onChange={(e) => updateForm("price", e.target.value)} /></label>
+                <label>Prix international (€)<input type="number" value={form.price} onChange={(e) => updateForm("price", e.target.value)} /></label>
+                <label>
+                  Prix Tunisie (DT)
+                  <input
+                    type="text"
+                    inputMode="decimal"
+                    value={form.prixT}
+                    onChange={(e) => updateForm("prixT", e.target.value)}
+                    placeholder={supportsTunisiaPrice ? "Ex. 250,500" : "Contrat backend indisponible"}
+                    disabled={!supportsTunisiaPrice}
+                  />
+                </label>
                 <label>Stock<input type="number" value={form.stock} onChange={(e) => updateForm("stock", e.target.value)} /></label>
                 <label>Statut
                   <select value={form.status} onChange={(e) => updateForm("status", e.target.value as ProductStatus)}>
@@ -1374,13 +1652,85 @@ const buildPayload = () => ({
             </div>
 
             <div className="product-modal-footer admin-modal-actions">
-              <button type="button" onClick={closeModal}>Annuler</button>
+              <button type="button" onClick={() => closeModal()}>Annuler</button>
               <button type="submit" disabled={saving}>
                 {saving && <Loader2 className="spin" size={17} />}
                 {uploadingImages && !saving && <Loader2 className="spin" size={17} />}
                 {editingProduct ? "Enregistrer" : "Créer le produit"}
               </button>
             </div>
+            </motion.form>
+          </motion.div>
+        )}
+      </AnimatePresence>
+
+      <AnimatePresence>
+        {quickPriceProduct && (
+          <motion.div
+            className="product-modal-overlay admin-modal"
+            initial={{ opacity: 0 }}
+            animate={{ opacity: 1 }}
+            exit={{ opacity: 0 }}
+            onClick={() => {
+              if (!quickPriceSaving) setQuickPriceProduct(null);
+            }}
+          >
+            <motion.form
+              className="quick-price-modal admin-modal-content"
+              onSubmit={submitQuickPrice}
+              initial={{ opacity: 0, y: 18, scale: 0.97 }}
+              animate={{ opacity: 1, y: 0, scale: 1 }}
+              exit={{ opacity: 0, y: 12, scale: 0.97 }}
+              onClick={(event) => event.stopPropagation()}
+            >
+              <div className="product-modal-header admin-modal-header">
+                <div>
+                  <span>Modification rapide</span>
+                  <h2>Prix Tunisie</h2>
+                </div>
+                <button
+                  type="button"
+                  onClick={() => setQuickPriceProduct(null)}
+                  disabled={quickPriceSaving}
+                >
+                  <X size={20} />
+                </button>
+              </div>
+              <div className="quick-price-body admin-modal-body">
+                <label>
+                  Produit
+                  <input value={quickPriceProduct.name} readOnly />
+                </label>
+                <label>
+                  Prix international
+                  <input value={formatAdminMoney(quickPriceProduct.price, "EUR")} readOnly />
+                </label>
+                <label>
+                  Prix Tunisie (DT)
+                  <input
+                    autoFocus
+                    type="text"
+                    inputMode="decimal"
+                    value={quickPriceInput}
+                    onChange={(event) => setQuickPriceInput(event.target.value)}
+                    placeholder="Ex. 250,500"
+                  />
+                </label>
+                <small>Champ vide : suppression explicite après confirmation.</small>
+              </div>
+              <div className="product-modal-footer admin-modal-actions">
+                <button
+                  type="button"
+                  onClick={() => setQuickPriceProduct(null)}
+                  disabled={quickPriceSaving}
+                >
+                  Annuler
+                </button>
+                <button type="submit" disabled={quickPriceSaving}>
+                  {quickPriceSaving && <Loader2 className="spin" size={17} />}
+                  Enregistrer
+                </button>
+              </div>
             </motion.form>
           </motion.div>
         )}

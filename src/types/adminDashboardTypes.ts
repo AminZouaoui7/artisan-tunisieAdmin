@@ -11,6 +11,10 @@ export type DashboardStatsDto = {
   shippedOrders: number;
 
   paidRevenue: number;
+  paidRevenueByCurrency?: {
+    EUR?: number;
+    TND?: number;
+  };
   totalCustomers: number;
 
   pendingPriceRequests: number;

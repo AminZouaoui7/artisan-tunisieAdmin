@@ -25,6 +25,11 @@ import {
   type AdminCustomerListItem,
 } from "../services/adminCustomerService";
 import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
+import {
+  formatAdminMoney,
+  orderStatusLabels,
+  paymentStatusLabels,
+} from "../utils/adminCommerce";
 
 import "../styles/CustomersPage.css";
 
@@ -38,13 +43,6 @@ function formatDate(value?: string | null) {
     month: "short",
     year: "numeric",
   }).format(new Date(value));
-}
-
-function formatMoney(amount: number, currency: string) {
-  return new Intl.NumberFormat("fr-FR", {
-    style: "currency",
-    currency: currency || "EUR",
-  }).format(amount || 0);
 }
 
 export default function CustomersPage() {
@@ -488,9 +486,9 @@ export default function CustomersPage() {
                       </div>
 
                       <div>
-                        <b>{formatMoney(order.totalAmount, order.currency)}</b>
+                        <b>{formatAdminMoney(order.totalAmount, order.currency)}</b>
                         <small>
-                          {order.status} · {order.paymentStatus}
+                          {orderStatusLabels[order.status] ?? `Inconnu (${order.status})`} · {paymentStatusLabels[order.paymentStatus] ?? `Inconnu (${order.paymentStatus})`}
                         </small>
                       </div>
                     </div>

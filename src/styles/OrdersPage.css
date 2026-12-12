@@ -251,6 +251,17 @@
   font-weight: 700;
 }
 
+.orders-market {
+  display: inline-flex;
+  margin-top: 7px;
+  padding: 4px 8px;
+  border-radius: 999px;
+  color: #6841b8;
+  background: #eee6ff;
+  font-size: 11px;
+  font-weight: 900;
+}
+
 .orders-badge {
   display: inline-flex;
   align-items: center;
@@ -271,6 +282,8 @@
 }
 
 .status-Confirmed,
+.status-Validated,
+.status-Preparing,
 .payment-AwaitingBankTransfer,
 .shipping-Preparing {
   color: #6841b8;
@@ -290,9 +303,18 @@
   background: #ddf8eb;
 }
 
-.status-Cancelled {
+.status-Cancelled,
+.status-DeliveryFailed,
+.payment-Failed,
+.shipping-DeliveryFailed {
   color: #a63636;
   background: #ffe4e4;
+}
+
+.payment-Refunded,
+.shipping-Returned {
+  color: #4f566d;
+  background: #edf0f5;
 }
 
 .orders-actions {
@@ -478,6 +500,19 @@
   border-radius: 16px;
   background: white;
   border: 1px solid rgba(35, 38, 56, 0.12);
+}
+
+.orders-modal textarea {
+  width: 100%;
+  padding: 14px 15px;
+  border-radius: 16px;
+  border: 1px solid rgba(35, 38, 56, 0.12);
+  outline: 0;
+  resize: vertical;
+  background: white;
+  color: #232638;
+  font: inherit;
+  font-weight: 750;
 }
 
 .orders-modal-actions {
@@ -833,7 +868,8 @@
 
 .orders-search,
 .orders-toolbar select,
-.orders-modal input {
+.orders-modal input,
+.orders-modal textarea {
   background: #fcfaef;
   border: 1px solid rgba(47, 99, 113, 0.18);
 }
@@ -878,9 +914,18 @@
   background: rgba(47, 99, 113, 0.16);
 }
 
-.status-Cancelled {
+.status-Cancelled,
+.status-DeliveryFailed,
+.payment-Failed,
+.shipping-DeliveryFailed {
   color: #8e4039;
   background: rgba(159, 79, 73, 0.2);
+}
+
+.payment-Refunded,
+.shipping-Returned {
+  color: #594f44;
+  background: rgba(231, 230, 194, 0.58);
 }
 
 .icon-action {

@@ -17,78 +17,26 @@ import { useEffect, useMemo, useState } from "react";
 import { useNavigate, useParams } from "react-router-dom";
 import jsPDF from "jspdf";
 import autoTable from "jspdf-autotable";
-import { adminFetch, buildBackendUrl } from "../services/adminApi";
+import { buildBackendUrl } from "../services/adminApi";
+import { getAdminOrderById, type AdminOrderDetails } from "../services/adminOrderService";
+import {
+  formatAdminMoney,
+  getInvoiceSettlementLabel,
+  getOrderMarketLabel,
+  isTunisiaCodOrder,
+  orderStatusLabels,
+  paymentMethodLabels,
+  paymentStatusLabels,
+  shippingStatusLabels,
+} from "../utils/adminCommerce";
 import logoMain from "../assets/color white.png";
 import "../styles/OrderDetailsPage.css";
-
-type OrderItem = {
-  id: number;
-  productId: number;
-  productName: string;
-  quantity: number;
-  unitPrice: number;
-  totalPrice: number;
-  product?: {
-    id: number;
-    name: string;
-    mainImageUrl?: string;
-  };
-};
-
-type OrderDetails = {
-  id: string;
-  publicReference?: string;
-  firstName: string;
-  lastName: string;
-  email: string;
-  phone: string;
-  country: string;
-  city: string;
-  addressLine1: string;
-  addressLine2?: string;
-  postalCode: string;
-  totalAmount: number;
-  currency: string;
-  status: string;
-  paymentMethod: string;
-  paymentStatus: string;
-  shippingStatus: string;
-  trackingNumber?: string | null;
-  shippingProvider?: string | null;
-  invoiceNumber?: string | null;
-  createdAt: string;
-  updatedAt?: string;
-  paidAt?: string;
-  invoiceSentAt?: string;
-  items: OrderItem[];
-};
-
-const statusLabel: Record<string, string> = {
-  Pending: "En attente",
-  Confirmed: "Confirmée",
-  Shipped: "Expédiée",
-  Delivered: "Livrée",
-  Cancelled: "Annulée",
-};
-
-const paymentLabel: Record<string, string> = {
-  Unpaid: "Non payé",
-  AwaitingBankTransfer: "Virement attendu",
-  Paid: "Payé",
-};
-
-const shippingLabel: Record<string, string> = {
-  NotShipped: "Non expédiée",
-  Preparing: "En préparation",
-  Shipped: "Expédiée",
-  Delivered: "Livrée",
-};
 
 export default function OrderDetailsPage() {
   const { id } = useParams();
   const navigate = useNavigate();
 
-  const [order, setOrder] = useState<OrderDetails | null>(null);
+  const [order, setOrder] = useState<AdminOrderDetails | null>(null);
   const [loading, setLoading] = useState(true);
   const [generatingInvoice, setGeneratingInvoice] = useState(false);
   const [error, setError] = useState("");
@@ -99,7 +47,7 @@ export default function OrderDetailsPage() {
 
       try {
         setLoading(true);
-        const data = await adminFetch<OrderDetails>(`/admin/orders/${id}`);
+        const data = await getAdminOrderById(id);
         setOrder(data);
       } catch (err) {
         setError(err instanceof Error ? err.message : "Commande introuvable.");
@@ -110,13 +58,6 @@ export default function OrderDetailsPage() {
 
     loadOrder();
   }, [id]);
-
-  const formatPrice = (amount: number, currency: string) => {
-    return new Intl.NumberFormat("fr-FR", {
-      style: "currency",
-      currency: currency || "EUR",
-    }).format(amount);
-  };
 
   const formatDate = (date?: string) => {
     if (!date) return "-";
@@ -156,9 +97,7 @@ export default function OrderDetailsPage() {
 
       const doc = new jsPDF("p", "mm", "a4");
       const pageWidth = doc.internal.pageSize.getWidth();
-      const invoiceRef =
-        order.invoiceNumber ||
-        `INV-${reference.toString().slice(0, 8).toUpperCase()}`;
+      const invoiceRef = order.invoiceNumber || "Non attribué";
 
       const logoBase64 = await getImageBase64(logoMain);
 
@@ -219,8 +158,8 @@ export default function OrderDetailsPage() {
         body: order.items.map((item) => [
           `${item.productName}\nProduit #${item.productId}`,
           item.quantity.toString(),
-          formatPrice(item.unitPrice, order.currency),
-          formatPrice(item.totalPrice, order.currency),
+          formatAdminMoney(item.unitPrice, order.currency),
+          formatAdminMoney(item.totalPrice, order.currency),
         ]),
         theme: "grid",
         headStyles: {
@@ -241,7 +180,7 @@ export default function OrderDetailsPage() {
         },
       });
 
-      const finalY = (doc as any).lastAutoTable.finalY + 10;
+      const finalY = (doc as jsPDF & { lastAutoTable: { finalY: number } }).lastAutoTable.finalY + 10;
 
       doc.setFillColor(247, 236, 210);
       doc.roundedRect(pageWidth - 82, finalY, 68, 26, 3, 3, "F");
@@ -251,21 +190,35 @@ export default function OrderDetailsPage() {
       doc.text("Total commande", pageWidth - 76, finalY + 10);
 
       doc.setFontSize(16);
-      doc.text(formatPrice(order.totalAmount, order.currency), pageWidth - 18, finalY + 20, {
+      doc.text(formatAdminMoney(order.totalAmount, order.currency), pageWidth - 18, finalY + 20, {
         align: "right",
       });
 
       doc.setFont("helvetica", "normal");
       doc.setFontSize(10);
       doc.text(`Commande : ${reference}`, 14, finalY + 8);
-      doc.text(`Statut commande : ${statusLabel[order.status] ?? order.status}`, 14, finalY + 15);
+      doc.text(`Statut commande : ${orderStatusLabels[order.status] ?? `Inconnu (${order.status})`}`, 14, finalY + 15);
       doc.text(
-        `Statut paiement : ${paymentLabel[order.paymentStatus] ?? order.paymentStatus}`,
+        `Statut paiement : ${paymentStatusLabels[order.paymentStatus] ?? `Inconnu (${order.paymentStatus})`}`,
         14,
         finalY + 22
       );
-      doc.text(`Méthode paiement : ${order.paymentMethod}`, 14, finalY + 29);
-      doc.text(`Payé le : ${formatDate(order.paidAt)}`, 14, finalY + 36);
+      doc.text(`Méthode paiement : ${paymentMethodLabels[order.paymentMethod] ?? order.paymentMethod}`, 14, finalY + 29);
+      doc.text(
+        `Livraison : ${
+          isTunisiaCodOrder(order) && order.shippingAmount === 0
+            ? "Gratuite"
+            : order.shippingAmount == null
+              ? "Non renseignée"
+              : formatAdminMoney(order.shippingAmount, order.currency)
+        }`,
+        14,
+        finalY + 36
+      );
+      doc.text(getInvoiceSettlementLabel(order.paymentStatus), 14, finalY + 43);
+      if (order.paymentStatus === "Paid") {
+        doc.text(`Payé le : ${formatDate(order.paidAt)}`, 14, finalY + 50);
+      }
 
       doc.setDrawColor(185, 119, 53);
       doc.line(14, 280, pageWidth - 14, 280);
@@ -279,7 +232,7 @@ export default function OrderDetailsPage() {
         { align: "center" }
       );
 
-      doc.save(`facture-${invoiceRef}.pdf`);
+      doc.save(order.invoiceNumber ? `facture-${order.invoiceNumber}.pdf` : `commande-${reference}.pdf`);
     } finally {
       setGeneratingInvoice(false);
     }
@@ -297,21 +250,21 @@ export default function OrderDetailsPage() {
       },
       {
         label: "Commande validée",
-        active: ["Confirmed", "Shipped", "Delivered"].includes(order.status),
+        active: ["Confirmed", "Validated", "Preparing", "Shipped", "Delivered"].includes(order.status),
         icon: CheckCircle2,
-        value: statusLabel[order.status] ?? order.status,
+        value: orderStatusLabels[order.status] ?? `Inconnu (${order.status})`,
       },
       {
         label: "Paiement",
         active: order.paymentStatus === "Paid",
         icon: CreditCard,
-        value: paymentLabel[order.paymentStatus] ?? order.paymentStatus,
+        value: paymentStatusLabels[order.paymentStatus] ?? `Inconnu (${order.paymentStatus})`,
       },
       {
         label: "Expédition",
         active: ["Shipped", "Delivered"].includes(order.shippingStatus),
         icon: Truck,
-        value: shippingLabel[order.shippingStatus] ?? order.shippingStatus,
+        value: shippingStatusLabels[order.shippingStatus] ?? `Inconnu (${order.shippingStatus})`,
       },
     ];
   }, [order]);
@@ -367,16 +320,17 @@ export default function OrderDetailsPage() {
 
           <div className="order-hero-badges">
             <span className={`order-badge status-${order.status}`}>
-              {statusLabel[order.status] ?? order.status}
+              {orderStatusLabels[order.status] ?? `Inconnu (${order.status})`}
             </span>
 
             <span className={`order-badge payment-${order.paymentStatus}`}>
-              {paymentLabel[order.paymentStatus] ?? order.paymentStatus}
+              {paymentStatusLabels[order.paymentStatus] ?? `Inconnu (${order.paymentStatus})`}
             </span>
 
             <span className={`order-badge shipping-${order.shippingStatus}`}>
-              {shippingLabel[order.shippingStatus] ?? order.shippingStatus}
+              {shippingStatusLabels[order.shippingStatus] ?? `Inconnu (${order.shippingStatus})`}
             </span>
+            <span className="order-badge">{getOrderMarketLabel(order)}</span>
           </div>
 
           <button
@@ -396,7 +350,7 @@ export default function OrderDetailsPage() {
 
         <div className="order-total-card">
           <span>Total commande</span>
-          <strong>{formatPrice(order.totalAmount, order.currency)}</strong>
+          <strong>{formatAdminMoney(order.totalAmount, order.currency)}</strong>
           <small>{order.items.length} article(s)</small>
         </div>
       </section>
@@ -475,17 +429,17 @@ export default function OrderDetailsPage() {
           <div className="order-mini-list">
             <div>
               <span>Méthode</span>
-              <strong>{order.paymentMethod}</strong>
+              <strong>{paymentMethodLabels[order.paymentMethod] ?? order.paymentMethod}</strong>
             </div>
 
             <div>
               <span>Statut</span>
-              <strong>{paymentLabel[order.paymentStatus] ?? order.paymentStatus}</strong>
+              <strong>{paymentStatusLabels[order.paymentStatus] ?? `Inconnu (${order.paymentStatus})`}</strong>
             </div>
 
             <div>
               <span>Payé le</span>
-              <strong>{formatDate(order.paidAt)}</strong>
+              <strong>{order.paymentStatus === "Paid" ? formatDate(order.paidAt) : "Non encaissé"}</strong>
             </div>
 
             <div>
@@ -504,7 +458,7 @@ export default function OrderDetailsPage() {
           <div className="order-mini-list">
             <div>
               <span>Statut</span>
-              <strong>{shippingLabel[order.shippingStatus] ?? order.shippingStatus}</strong>
+              <strong>{shippingStatusLabels[order.shippingStatus] ?? `Inconnu (${order.shippingStatus})`}</strong>
             </div>
 
             <div>
@@ -516,6 +470,29 @@ export default function OrderDetailsPage() {
               <span>Numéro de suivi</span>
               <strong>{order.trackingNumber ?? "-"}</strong>
             </div>
+
+            <div>
+              <span>Type de livraison</span>
+              <strong>{order.deliveryType ?? "Historique non renseigné"}</strong>
+            </div>
+
+            <div>
+              <span>Frais de livraison</span>
+              <strong>
+                {isTunisiaCodOrder(order) && order.shippingAmount === 0
+                  ? "Gratuite"
+                  : order.shippingAmount == null
+                    ? "Non renseignés"
+                    : formatAdminMoney(order.shippingAmount, order.currency)}
+              </strong>
+            </div>
+
+            {order.deliveryFailureReason && (
+              <div>
+                <span>Motif d’échec</span>
+                <strong>{order.deliveryFailureReason}</strong>
+              </div>
+            )}
           </div>
         </article>
       </section>
@@ -555,8 +532,8 @@ export default function OrderDetailsPage() {
               </div>
 
               <div className="order-item-price">
-                <span>{formatPrice(item.unitPrice, order.currency)} / unité</span>
-                <strong>{formatPrice(item.totalPrice, order.currency)}</strong>
+                <span>{formatAdminMoney(item.unitPrice, order.currency)} / unité</span>
+                <strong>{formatAdminMoney(item.totalPrice, order.currency)}</strong>
               </div>
             </div>
           ))}
@@ -564,7 +541,7 @@ export default function OrderDetailsPage() {
 
         <div className="order-items-footer">
           <span>Total</span>
-          <strong>{formatPrice(order.totalAmount, order.currency)}</strong>
+          <strong>{formatAdminMoney(order.totalAmount, order.currency)}</strong>
         </div>
       </section>
     </div>

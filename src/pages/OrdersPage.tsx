@@ -8,6 +8,7 @@ import {
   Eye,
   Loader2,
   MailCheck,
+  PackageOpen,
   PackageCheck,
   Search,
   Send,
@@ -18,33 +19,31 @@ import {
 } from "lucide-react";
 import { useCallback, useEffect, useMemo, useState } from "react";
 import { useNavigate } from "react-router-dom";
-import { adminFetch } from "../services/adminApi";
+import {
+  cancelAdminOrder,
+  confirmAdminReturn,
+  getAdminOrders,
+  markAdminDeliveryFailed,
+  markAdminOrderPaid,
+  shipAdminOrder,
+  updateAdminOrderStatus,
+  validateAdminOrder,
+  type AdminOrderListItem,
+} from "../services/adminOrderService";
+import {
+  formatAdminMoney,
+  getOrderCapabilities,
+  getOrderMarketLabel,
+  isTunisiaCodOrder,
+  orderStatusLabels,
+  paymentMethodLabels,
+  paymentStatusLabels,
+  shippingStatusLabels,
+} from "../utils/adminCommerce";
 import { useBodyScrollLock } from "../hooks/useBodyScrollLock";
 import "../styles/OrdersPage.css";
 
-type OrderStatus = "Pending" | "Confirmed" | "Shipped" | "Delivered" | "Cancelled";
-type PaymentStatus = "Unpaid" | "AwaitingBankTransfer" | "Paid";
-type ShippingStatus = "NotShipped" | "Preparing" | "Shipped" | "Delivered";
-
-type AdminOrder = {
-  id: string;
-  publicReference?: string;
-  customerName: string;
-  email: string;
-  phone: string;
-  country: string;
-  city: string;
-  totalAmount: number;
-  currency: string;
-  status: OrderStatus;
-  paymentMethod: string;
-  paymentStatus: PaymentStatus;
-  shippingStatus: ShippingStatus;
-  trackingNumber?: string | null;
-  shippingProvider?: string | null;
-  createdAt: string;
-  itemsCount: number;
-};
+type AdminOrder = AdminOrderListItem;
 
 type ToastKind = "success" | "error" | "info";
 
@@ -54,36 +53,16 @@ type Toast = {
   message: string;
 };
 
-type ConfirmActionKind = "validate" | "paid" | "cancel" | "shipping";
-
 type ConfirmAction = {
-  kind: ConfirmActionKind;
   order: AdminOrder;
+  actionName: string;
   title: string;
   message: string;
   confirmLabel: string;
+  successMessage: string;
+  request: () => Promise<unknown>;
+  closeShipping?: boolean;
   danger?: boolean;
-};
-
-const orderStatusLabels: Record<string, string> = {
-  Pending: "En attente",
-  Confirmed: "Confirmée",
-  Shipped: "Expédiée",
-  Delivered: "Livrée",
-  Cancelled: "Annulée",
-};
-
-const paymentStatusLabels: Record<string, string> = {
-  Unpaid: "Non payé",
-  AwaitingBankTransfer: "Virement attendu",
-  Paid: "Payé",
-};
-
-const shippingStatusLabels: Record<string, string> = {
-  NotShipped: "Non expédiée",
-  Preparing: "Préparation",
-  Shipped: "Expédiée",
-  Delivered: "Livrée",
 };
 
 export default function OrdersPage() {
@@ -103,9 +82,11 @@ export default function OrdersPage() {
   const [shippingProvider, setShippingProvider] = useState("");
   const [trackingNumber, setTrackingNumber] = useState("");
   const [confirmAction, setConfirmAction] = useState<ConfirmAction | null>(null);
+  const [failureOrder, setFailureOrder] = useState<AdminOrder | null>(null);
+  const [failureReason, setFailureReason] = useState("");
 
 
-  useBodyScrollLock(Boolean(shippingModalOrder || confirmAction));
+  useBodyScrollLock(Boolean(shippingModalOrder || confirmAction || failureOrder));
 
   const pushToast = useCallback((kind: ToastKind, message: string) => {
     const id = Date.now();
@@ -121,17 +102,7 @@ export default function OrdersPage() {
     try {
       setLoading(true);
 
-      const params = new URLSearchParams();
-
-      if (status) params.append("status", status);
-      if (paymentStatus) params.append("paymentStatus", paymentStatus);
-      if (shippingStatus) params.append("shippingStatus", shippingStatus);
-      if (search.trim()) params.append("search", search.trim());
-
-      const query = params.toString();
-      const data = await adminFetch<AdminOrder[]>(
-        `/admin/orders${query ? `?${query}` : ""}`
-      );
+      const data = await getAdminOrders({ status, paymentStatus, shippingStatus, search });
 
       setOrders(data);
     } catch (error) {
@@ -178,116 +149,144 @@ export default function OrdersPage() {
 
   const askValidateOrder = (order: AdminOrder) => {
     setConfirmAction({
-      kind: "validate",
       order,
+      actionName: "validate",
       title: "Valider cette commande ?",
-      message: "Le client recevra un email de validation avec les instructions de paiement.",
+      message: isTunisiaCodOrder(order)
+        ? "La commande tunisienne sera confirmée sans exiger de paiement préalable."
+        : "Le client recevra un email de validation avec les instructions de paiement.",
       confirmLabel: "Valider la commande",
+      successMessage: "Commande validée avec succès.",
+      request: () => validateAdminOrder(order.id),
     });
   };
 
   const askMarkAsPaid = (order: AdminOrder) => {
     setConfirmAction({
-      kind: "paid",
       order,
-      title: "Confirmer le paiement ?",
-      message: "La commande passera en préparation et une facture sera envoyée au client.",
-      confirmLabel: "Confirmer le paiement",
+      actionName: "paid",
+      title: isTunisiaCodOrder(order) ? "Confirmer l’encaissement ?" : "Confirmer le paiement ?",
+      message: isTunisiaCodOrder(order)
+        ? `Confirme que ${formatAdminMoney(order.totalAmount, order.currency)} ont réellement été encaissés après la livraison.`
+        : "Le paiement sera confirmé selon le parcours international historique.",
+      confirmLabel: isTunisiaCodOrder(order) ? "Confirmer l’encaissement" : "Confirmer le paiement",
+      successMessage: isTunisiaCodOrder(order)
+        ? "Encaissement confirmé."
+        : "Paiement confirmé et commande mise en préparation.",
+      request: () => markAdminOrderPaid(order.id),
     });
   };
 
   const askCancelOrder = (order: AdminOrder) => {
     setConfirmAction({
-      kind: "cancel",
       order,
+      actionName: "cancel",
       title: "Annuler cette commande ?",
-      message: "Cette action restaurera le stock et le client recevra un email d’annulation.",
+      message: "L’annulation n’est possible qu’avant paiement et avant expédition. Le backend reste l’autorité finale.",
       confirmLabel: "Annuler la commande",
+      successMessage: "Commande annulée avec succès.",
+      request: () => cancelAdminOrder(order.id),
+      danger: true,
+    });
+  };
+
+  const askPrepareOrder = (order: AdminOrder) => {
+    setConfirmAction({
+      order,
+      actionName: "prepare",
+      title: "Mettre la commande en préparation ?",
+      message: "La commande tunisienne sera préparée sans encaissement préalable.",
+      confirmLabel: "Commencer la préparation",
+      successMessage: "Commande mise en préparation.",
+      request: () => updateAdminOrderStatus(order.id, { status: "Preparing" }),
+    });
+  };
+
+  const askDeliverOrder = (order: AdminOrder) => {
+    setConfirmAction({
+      order,
+      actionName: "deliver",
+      title: "Confirmer la livraison ?",
+      message: "Confirme uniquement après remise effective au client. Le paiement restera non encaissé tant qu’il n’est pas confirmé séparément.",
+      confirmLabel: "Confirmer la livraison",
+      successMessage: "Livraison confirmée.",
+      request: () => updateAdminOrderStatus(order.id, {
+        status: "Delivered",
+        shippingProvider: order.shippingProvider || "DomesticDelivery",
+        trackingNumber: order.trackingNumber ?? null,
+      }),
+    });
+  };
+
+  const askConfirmReturn = (order: AdminOrder) => {
+    setConfirmAction({
+      order,
+      actionName: "return",
+      title: "Confirmer le retour physique ?",
+      message: "Confirme uniquement si le produit a été physiquement récupéré. Le backend remettra ensuite le produit à disposition.",
+      confirmLabel: "Produit récupéré",
+      successMessage: "Retour physique confirmé.",
+      request: () => confirmAdminReturn(order.id),
       danger: true,
     });
   };
 
   const openShippingModal = (order: AdminOrder) => {
     setShippingModalOrder(order);
-    setShippingProvider(order.shippingProvider ?? "");
+    setShippingProvider(order.shippingProvider ?? (isTunisiaCodOrder(order) ? "DomesticDelivery" : ""));
     setTrackingNumber(order.trackingNumber ?? "");
   };
 
   const submitShipping = () => {
     if (!shippingModalOrder) return;
 
-    if (!shippingProvider.trim() || !trackingNumber.trim()) {
+    const isCod = isTunisiaCodOrder(shippingModalOrder);
+    if (!isCod && (!shippingProvider.trim() || !trackingNumber.trim())) {
       pushToast("error", "Transporteur et numéro de suivi sont obligatoires.");
       return;
     }
 
     setConfirmAction({
-      kind: "shipping",
       order: shippingModalOrder,
+      actionName: "shipping",
       title: "Confirmer l’expédition ?",
-      message: "Le client recevra un email avec le transporteur et le numéro de suivi.",
+      message: isCod
+        ? "Cette commande COD peut être expédiée sans paiement préalable."
+        : "Le client recevra un email avec le transporteur et le numéro de suivi.",
       confirmLabel: "Confirmer l’expédition",
+      successMessage: "Commande expédiée avec succès.",
+      request: () => shipAdminOrder(shippingModalOrder.id, {
+        status: "Shipped",
+        shippingProvider: shippingProvider.trim() || (isCod ? "DomesticDelivery" : null),
+        trackingNumber: trackingNumber.trim() || null,
+      }),
+      closeShipping: true,
     });
   };
 
   const executeConfirmedAction = async () => {
     if (!confirmAction) return;
 
-    const { kind, order } = confirmAction;
+    const action = confirmAction;
     setConfirmAction(null);
-
-    if (kind === "validate") {
-      await runAction(
-        order.id,
-        "validate",
-        () => adminFetch(`/admin/orders/${order.id}/validate`, { method: "PATCH" }),
-        "Commande validée et email envoyé au client."
-      );
-    }
-
-    if (kind === "paid") {
-      await runAction(
-        order.id,
-        "paid",
-        () => adminFetch(`/admin/orders/${order.id}/mark-paid`, { method: "PATCH" }),
-        "Paiement confirmé, facture envoyée et commande mise en préparation."
-      );
-    }
-
-    if (kind === "cancel") {
-      await runAction(
-        order.id,
-        "cancel",
-        () => adminFetch(`/admin/orders/${order.id}/cancel`, { method: "PATCH" }),
-        "Commande annulée et stock restauré."
-      );
-    }
-
-    if (kind === "shipping") {
-      await runAction(
-        order.id,
-        "shipping",
-        () =>
-          adminFetch(`/admin/orders/${order.id}/shipping`, {
-            method: "PATCH",
-            body: JSON.stringify({
-              status: "Shipped",
-              shippingProvider: shippingProvider.trim(),
-              trackingNumber: trackingNumber.trim(),
-            }),
-          }),
-        "Commande expédiée et email de suivi envoyé."
-      );
-
-      setShippingModalOrder(null);
-    }
+    await runAction(action.order.id, action.actionName, action.request, action.successMessage);
+    if (action.closeShipping) setShippingModalOrder(null);
   };
 
-  const formatPrice = (amount: number, currency: string) => {
-    return new Intl.NumberFormat("fr-FR", {
-      style: "currency",
-      currency: currency || "EUR",
-    }).format(amount);
+  const submitDeliveryFailure = async () => {
+    if (!failureOrder || !failureReason.trim()) {
+      pushToast("error", "Le motif de l’échec de livraison est obligatoire.");
+      return;
+    }
+    const order = failureOrder;
+    await runAction(
+      order.id,
+      "delivery-failed",
+      () => markAdminDeliveryFailed(order.id, failureReason.trim()),
+      "Échec de livraison enregistré. Le produit reste indisponible jusqu’au retour physique."
+    );
+    setFailureOrder(null);
+    setFailureReason("");
   };
 
   const formatDate = (date: string) => {
@@ -376,8 +375,11 @@ export default function OrdersPage() {
             <option value="">Tous les statuts</option>
             <option value="Pending">En attente</option>
             <option value="Confirmed">Confirmée</option>
+            <option value="Validated">Validée</option>
+            <option value="Preparing">En préparation</option>
             <option value="Shipped">Expédiée</option>
             <option value="Delivered">Livrée</option>
+            <option value="DeliveryFailed">Échec de livraison</option>
             <option value="Cancelled">Annulée</option>
           </select>
 
@@ -386,6 +388,8 @@ export default function OrdersPage() {
             <option value="Unpaid">Non payé</option>
             <option value="AwaitingBankTransfer">Virement attendu</option>
             <option value="Paid">Payé</option>
+            <option value="Failed">Échec du paiement</option>
+            <option value="Refunded">Remboursé</option>
           </select>
 
           <select value={shippingStatus} onChange={(e) => setShippingStatus(e.target.value)}>
@@ -394,6 +398,8 @@ export default function OrdersPage() {
             <option value="Preparing">Préparation</option>
             <option value="Shipped">Expédiée</option>
             <option value="Delivered">Livrée</option>
+            <option value="DeliveryFailed">Échec de livraison</option>
+            <option value="Returned">Retournée</option>
           </select>
         </div>
 
@@ -425,7 +431,9 @@ export default function OrdersPage() {
               </thead>
 
               <tbody>
-                {orders.map((order) => (
+                {orders.map((order) => {
+                  const capabilities = getOrderCapabilities(order);
+                  return (
                   <tr key={order.id}>
                     <td>
                       <button
@@ -443,11 +451,14 @@ export default function OrdersPage() {
                       <span className="orders-sub">
                         {order.city}, {order.country}
                       </span>
+                      <span className="orders-market">{getOrderMarketLabel(order)}</span>
                     </td>
 
                     <td>
-                      <strong>{formatPrice(order.totalAmount, order.currency)}</strong>
-                      <span className="orders-sub">{order.paymentMethod}</span>
+                      <strong>{formatAdminMoney(order.totalAmount, order.currency)}</strong>
+                      <span className="orders-sub">
+                        {paymentMethodLabels[order.paymentMethod] ?? order.paymentMethod}
+                      </span>
                     </td>
 
                     <td>
@@ -486,7 +497,7 @@ export default function OrdersPage() {
                           <Eye size={16} />
                         </button>
 
-                        {order.status === "Pending" && (
+                        {capabilities.canValidate && (
                           <button
                             onClick={() => askValidateOrder(order)}
                             disabled={actionLoading === `${order.id}-validate`}
@@ -501,12 +512,27 @@ export default function OrdersPage() {
                           </button>
                         )}
 
-                        {order.paymentStatus !== "Paid" && order.status !== "Cancelled" && (
+                        {capabilities.canPrepare && (
+                          <button
+                            onClick={() => askPrepareOrder(order)}
+                            disabled={actionLoading === `${order.id}-prepare`}
+                            className="icon-action success"
+                            title="Mettre en préparation"
+                          >
+                            {actionLoading === `${order.id}-prepare` ? (
+                              <Loader2 className="spin" size={16} />
+                            ) : (
+                              <PackageOpen size={16} />
+                            )}
+                          </button>
+                        )}
+
+                        {capabilities.canMarkPaid && (
                           <button
                             onClick={() => askMarkAsPaid(order)}
                             disabled={actionLoading === `${order.id}-paid`}
                             className="icon-action gold"
-                            title="Marquer payé et envoyer facture"
+                            title={capabilities.isTunisiaCod ? "Confirmer l’encaissement" : "Confirmer le paiement"}
                           >
                             {actionLoading === `${order.id}-paid` ? (
                               <Loader2 className="spin" size={16} />
@@ -516,9 +542,7 @@ export default function OrdersPage() {
                           </button>
                         )}
 
-                        {order.paymentStatus === "Paid" &&
-                          order.shippingStatus !== "Shipped" &&
-                          order.shippingStatus !== "Delivered" && (
+                        {capabilities.canShip && (
                             <button
                               onClick={() => openShippingModal(order)}
                               className="icon-action purple"
@@ -528,7 +552,42 @@ export default function OrdersPage() {
                             </button>
                           )}
 
-                        {order.paymentStatus !== "Paid" && order.status !== "Cancelled" && (
+                        {capabilities.canDeliver && (
+                          <button
+                            onClick={() => askDeliverOrder(order)}
+                            disabled={actionLoading === `${order.id}-deliver`}
+                            className="icon-action success"
+                            title="Confirmer la livraison"
+                          >
+                            {actionLoading === `${order.id}-deliver` ? <Loader2 className="spin" size={16} /> : <PackageCheck size={16} />}
+                          </button>
+                        )}
+
+                        {capabilities.canFailDelivery && (
+                          <button
+                            onClick={() => {
+                              setFailureOrder(order);
+                              setFailureReason("");
+                            }}
+                            className="icon-action danger"
+                            title="Échec de livraison"
+                          >
+                            <AlertTriangle size={16} />
+                          </button>
+                        )}
+
+                        {capabilities.canConfirmReturn && (
+                          <button
+                            onClick={() => askConfirmReturn(order)}
+                            disabled={actionLoading === `${order.id}-return`}
+                            className="icon-action danger"
+                            title="Confirmer le retour physique"
+                          >
+                            {actionLoading === `${order.id}-return` ? <Loader2 className="spin" size={16} /> : <PackageOpen size={16} />}
+                          </button>
+                        )}
+
+                        {capabilities.canCancel && (
                           <button
                             onClick={() => askCancelOrder(order)}
                             disabled={actionLoading === `${order.id}-cancel`}
@@ -545,7 +604,8 @@ export default function OrdersPage() {
                       </div>
                     </td>
                   </tr>
-                ))}
+                  );
+                })}
               </tbody>
             </table>
           </div>
@@ -567,11 +627,13 @@ export default function OrdersPage() {
               <h2>Expédier la commande</h2>
               <p>
                 Commande <strong>{getOrderReference(shippingModalOrder)}</strong> — le client
-                recevra un email avec le transporteur et le numéro de suivi.
+                {isTunisiaCodOrder(shippingModalOrder)
+                  ? " sera livrée gratuitement en Tunisie, avec paiement à la livraison."
+                  : " recevra un email avec le transporteur et le numéro de suivi."}
               </p>
 
               <label>
-                Transporteur
+                Transporteur {isTunisiaCodOrder(shippingModalOrder) ? "(facultatif)" : ""}
                 <input
                   value={shippingProvider}
                   onChange={(e) => setShippingProvider(e.target.value)}
@@ -580,7 +642,7 @@ export default function OrdersPage() {
               </label>
 
               <label>
-                Numéro de suivi
+                Numéro de suivi {isTunisiaCodOrder(shippingModalOrder) ? "(facultatif)" : ""}
                 <input
                   value={trackingNumber}
                   onChange={(e) => setTrackingNumber(e.target.value)}
@@ -605,6 +667,45 @@ export default function OrdersPage() {
                   <Send size={18} />
                 )}
                 Continuer
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {failureOrder && (
+        <div className="orders-modal-backdrop admin-modal">
+          <div className="orders-modal admin-modal-content">
+            <button className="orders-modal-close" onClick={() => setFailureOrder(null)}>
+              <X size={18} />
+            </button>
+            <div className="orders-modal-body admin-modal-body admin-modal-scrollbar">
+              <div className="orders-confirm-icon"><AlertTriangle size={28} /></div>
+              <h2>Échec de livraison</h2>
+              <p>
+                Le produit restera indisponible jusqu’à la confirmation de son retour physique.
+              </p>
+              <label>
+                Motif obligatoire
+                <textarea
+                  value={failureReason}
+                  onChange={(event) => setFailureReason(event.target.value)}
+                  placeholder="Ex. Client absent"
+                  rows={4}
+                />
+              </label>
+            </div>
+            <div className="orders-modal-actions admin-modal-actions">
+              <button className="orders-secondary-btn" onClick={() => setFailureOrder(null)}>
+                Annuler
+              </button>
+              <button
+                className="orders-primary-btn danger"
+                onClick={() => void submitDeliveryFailure()}
+                disabled={actionLoading !== null || !failureReason.trim()}
+              >
+                {actionLoading === `${failureOrder.id}-delivery-failed` ? <Loader2 className="spin" size={18} /> : <AlertTriangle size={18} />}
+                Confirmer l’échec
               </button>
             </div>
           </div>
@@ -644,7 +745,7 @@ export default function OrdersPage() {
               <div className="orders-confirm-summary">
                 <span>Montant</span>
                 <strong>
-                  {formatPrice(confirmAction.order.totalAmount, confirmAction.order.currency)}
+                  {formatAdminMoney(confirmAction.order.totalAmount, confirmAction.order.currency)}
                 </strong>
               </div>
             </div>

@@ -1,7 +1,23 @@
 import axios, { AxiosHeaders } from "axios";
 
+export class AdminApiError extends Error {
+  status: number;
+  data: unknown;
+
+  constructor(message: string, status: number, data: unknown) {
+    super(message);
+    this.name = "AdminApiError";
+    this.status = status;
+    this.data = data;
+  }
+}
+
+const viteApiUrl = (import.meta as ImportMeta & {
+  env?: { VITE_API_URL?: string };
+}).env?.VITE_API_URL;
+
 export const API_BASE_URL = (
-  import.meta.env.VITE_API_URL || "https://artisanmedinabackend.onrender.com/api"
+  viteApiUrl || "https://artisanmedinabackend.onrender.com/api"
 ).replace(/\/+$/, "");
 
 export const API_ORIGIN = API_BASE_URL.endsWith("/api")
@@ -71,7 +87,7 @@ export async function adminFetch<T>(
       (typeof data === "string" && data.trim()) ||
       "Une erreur est survenue.";
 
-    throw new Error(message);
+    throw new AdminApiError(message, response.status, data);
   }
 
   return data as T;

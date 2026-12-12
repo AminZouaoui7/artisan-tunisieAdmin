@@ -6,6 +6,7 @@ export interface Product {
   description?: string
   category?: string
   price: number
+  prixT?: number | null
   stock: number
   isActive: boolean
   isFeatured: boolean
@@ -31,6 +32,10 @@ export interface Order {
   phone: string
   totalAmount: number
   currency: string
+  market?: string | null
+  deliveryType?: string | null
+  shippingAmount?: number | null
+  paymentMethod?: string | null
   status: string
   paymentStatus: string
   shippingStatus: string

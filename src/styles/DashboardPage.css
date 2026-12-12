@@ -633,6 +633,16 @@
 }
 
 /* Artisan Medina Theme Override */
+.dashboard-revenue-values {
+  display: grid;
+  gap: 3px;
+  line-height: 1.15;
+}
+
+.dashboard-revenue-values span:last-child {
+  font-size: 0.72em;
+}
+
 .admin-dashboard-page {
   background: transparent;
   color: var(--am-ink);

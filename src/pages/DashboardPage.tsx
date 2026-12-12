@@ -16,15 +16,8 @@ import {
 
 import { getAdminDashboard } from "../services/adminDashboardService";
 import type { AdminDashboardDto } from "../types/adminDashboardTypes";
+import { formatAdminMoney, getPaidRevenueByCurrency } from "../utils/adminCommerce";
 import "../styles/DashboardPage.css";
-
-function formatMoney(value: number, currency = "EUR") {
-  return new Intl.NumberFormat("fr-FR", {
-    style: "currency",
-    currency,
-    maximumFractionDigits: 0,
-  }).format(value || 0);
-}
 
 function formatDate(value: string) {
   return new Intl.DateTimeFormat("fr-FR", {
@@ -60,12 +53,20 @@ export default function AdminDashboard() {
     if (!dashboard) return [];
 
     const { stats } = dashboard;
+    const revenues = getPaidRevenueByCurrency(stats);
 
     return [
       {
         label: "Revenus payés",
-        value: formatMoney(stats.paidRevenue),
-        detail: `${stats.paidOrders} commandes payées`,
+        value: revenues ? (
+          <span className="dashboard-revenue-values">
+            <span>{formatAdminMoney(revenues.EUR, "EUR")}</span>
+            <span>{formatAdminMoney(revenues.TND, "TND")}</span>
+          </span>
+        ) : formatAdminMoney(stats.paidRevenue, "EUR"),
+        detail: revenues
+          ? "International encaissé · Tunisie encaissée"
+          : `${stats.paidOrders} commandes payées`,
         icon: Wallet,
         tone: "purple",
       },
@@ -244,7 +245,7 @@ export default function AdminDashboard() {
                   <small>{order.email}</small>
                 </div>
 
-                <span>{formatMoney(order.totalAmount, order.currency || "EUR")}</span>
+                <span>{formatAdminMoney(order.totalAmount, order.currency || "EUR")}</span>
 
                 <em className={`status-pill ${statusClass(order.paymentStatus)}`}>
                   {order.paymentStatus}
